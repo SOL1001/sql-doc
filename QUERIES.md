@@ -984,20 +984,31 @@ WHERE c.cps_enabled = TRUE
   );
 ```
 
-#### **Step 2: Fetch Paginated Products (Keyset Pagination)**
-Pulls products using indexed fields with dynamic keyset bounds:
-```sql
+
+#### **Step 3: Fetch Category ids and children ids**
+Pulls category children ids recursively to the last obj
+``` SQL
 WITH RECURSIVE category_tree AS (
+
     SELECT id
     FROM product_ecomerce_categories
-    WHERE id = $category_id
+    WHERE id = 6
 
-    UNION  -- UNION (not ALL) guards against cycles in bad data
-
+    UNION  
+   
     SELECT c.id
     FROM product_ecomerce_categories c
     INNER JOIN category_tree ct ON c.parent_id = ct.id
 )
+SELECT id
+FROM category_tree;
+
+
+```
+
+#### **Step 3: Fetch Paginated Products (Keyset Pagination)**
+Pulls products using indexed fields with dynamic keyset bounds:
+```sql
 SELECT
     pt.id,
     pt.name ->> 'en_US' AS name,
@@ -1020,7 +1031,7 @@ WHERE pt.active = TRUE
   AND pt.x_superapp_approval_status = 'approved'
   AND pt.company_id = ANY($1)
   -- Category filter (replaces the old equality check):
-  AND pt.ecomerce_category_id IN (SELECT id FROM category_tree)
+  AND pt.ecomerce_category_id = ANY(%category_tree)
   -- Other dynamic filters (appended when set):
   -- AND pt.ecommerce_float_price >= $min_price
   -- AND pt.ecommerce_float_price <= $max_price
@@ -1038,7 +1049,7 @@ WHERE pt.active = TRUE
 LIMIT $limit;
 ```
 
-#### **Step 3A: Batch Hydrate Direct Product Discounts**
+#### **Step 4A: Batch Hydrate Direct Product Discounts**
 Parallel discount resolution for all retrieved product IDs:
 ```sql
 SELECT DISTINCT ON (pd.product_tmpl_id)
@@ -1054,7 +1065,7 @@ WHERE pd.product_tmpl_id = ANY($1::bigint[])
 ORDER BY pd.product_tmpl_id, pd.id ASC;
 ```
 
-#### **Step 3B: Batch Hydrate Loyalty Promotion Discounts**
+#### **Step 4B: Batch Hydrate Loyalty Promotion Discounts**
 Parallel discount resolution using primary reward fields directly from `loyalty_program`:
 ```sql
 SELECT DISTINCT ON (lp.company_id)
