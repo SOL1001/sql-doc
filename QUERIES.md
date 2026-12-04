@@ -987,7 +987,7 @@ WHERE c.cps_enabled = TRUE
 
 #### **Step 3: Fetch Category ids and children ids**
 Pulls category children ids recursively to the last obj
-``` SQL
+```sql
 WITH RECURSIVE category_tree AS (
 
     SELECT id
@@ -1001,10 +1001,7 @@ WITH RECURSIVE category_tree AS (
     INNER JOIN category_tree ct ON c.parent_id = ct.id
 )
 SELECT id
-FROM category_tree;
-
-
-```
+FROM category_tree;```
 
 #### **Step 3: Fetch Paginated Products (Keyset Pagination)**
 Pulls products using indexed fields with dynamic keyset bounds:
