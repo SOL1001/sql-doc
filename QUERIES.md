@@ -1362,6 +1362,23 @@ LEFT JOIN product_product pp ON dol.product_variant_id = pp.id
 WHERE dop.id = %id; --59;
 ```
 
+## 23.4 GET Transfer Request
+
+** user `id` from orders ** 
+
+```
+SELECT 
+rpo.name
+FROM driver_transfer_request dt
+LEFT JOIN res_partner rp ON rp.id = dt.assigned_driver
+LEFT JOIN res_users o ON o.id = dt.requesting_driver 
+LEFT JOIN res_partner rpo ON rpo.id = o.partner_id
+LEFT JOIN delivery_order d ON d.id = dt.order_id
+WHERE d.id = %order_id
+AND rp.app_user_id = %app_user_id
+LIMIT  1;
+```
+
 ## Endpoint 24 — GET /api/v1/driver/order/{order_id:int}
 
 **Driver Order Detail**
@@ -1472,6 +1489,24 @@ WHERE c.id = %customer_id; --280;
 
 ```
 
+## 24.5 Transfer Request Info
+
+** user `order_id` from url
+
+```
+SELECT 
+rpo.name,
+dt.address,
+dt.landmark
+FROM driver_transfer_request dt
+LEFT JOIN res_partner rp ON rp.id = dt.assigned_driver
+LEFT JOIN res_users o ON o.id = dt.requesting_driver 
+LEFT JOIN res_partner rpo ON rpo.id = o.partner_id
+LEFT JOIN delivery_order d ON d.id = dt.order_id
+WHERE d.id = %order_id
+AND rp.app_user_id = %app_user_id
+LIMIT  1;
+```
 
 
 ## 25 — GET /api/v1/driver/history
