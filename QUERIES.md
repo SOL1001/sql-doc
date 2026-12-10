@@ -1497,7 +1497,8 @@ WHERE c.id = %customer_id; --280;
 SELECT 
 rpo.name,
 dt.address,
-dt.landmark
+dt.landmark,
+dt.transfer_hash
 FROM driver_transfer_request dt
 LEFT JOIN res_partner rp ON rp.id = dt.assigned_driver
 LEFT JOIN res_users o ON o.id = dt.requesting_driver 
