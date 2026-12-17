@@ -147,7 +147,7 @@ SELECT
 	    so.id                     AS order_id,
 	    so.name                   AS order_name,
 	    so.superapp_order_status  AS order_status,
-	    ROUND((so.amount_total + COALESCE(dp.ecommerce_float_price, 0))::numeric, 2) AS amount_total,
+	    ROUND((so.amount_total + COALESCE(so.delivery_price, 0))::numeric, 2) AS amount_total,
 	    so.invoice_status         AS invoice_status,
 	    so.lock_id                AS lock_id,
 	    so.ft_reference           AS ft_reference,
@@ -159,13 +159,9 @@ SELECT
 	    so.driver_delivery_medium AS driver_medium,
 	    so."deliveryType"         AS delivery_type,
 	    so.date_order             AS date_order,
-	    dp.ecommerce_float_price  AS delivery_price,
+	    so.delivery_price  AS delivery_price,
 	    so.company_id             AS company_id
 	FROM sale_order so
-	LEFT JOIN product_product dp
-	       ON dp.id = so.delivery_product_id::integer
-	      AND so.delivery_product_id IS NOT NULL
-	      AND so.delivery_product_id != '0'
 	WHERE so.id = $1
 	  AND so.company_id = $2
 	  AND so.is_superapp_order = TRUE
