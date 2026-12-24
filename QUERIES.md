@@ -1368,14 +1368,15 @@ WHERE dop.id = %id; --59;
 
 ```
 SELECT 
-rpo.name
+d.id AS order_id
+rpo.name AS transfer_from
 FROM driver_transfer_request dt
 LEFT JOIN res_partner rp ON rp.id = dt.assigned_driver
 LEFT JOIN res_users o ON o.id = dt.requesting_driver 
 LEFT JOIN res_partner rpo ON rpo.id = o.partner_id
 LEFT JOIN delivery_order d ON d.id = dt.order_id
 WHERE d.id = %order_id
-AND rp.app_user_id = %app_user_id
+AND dt.status = 'replaced' ORDER BY dt.id DESC
 LIMIT  1;
 ```
 
@@ -1498,14 +1499,15 @@ SELECT
 rpo.name,
 dt.address,
 dt.landmark,
-dt.transfer_hash
+dt.transfer_hash,
+rop.phone
 FROM driver_transfer_request dt
 LEFT JOIN res_partner rp ON rp.id = dt.assigned_driver
 LEFT JOIN res_users o ON o.id = dt.requesting_driver 
 LEFT JOIN res_partner rpo ON rpo.id = o.partner_id
 LEFT JOIN delivery_order d ON d.id = dt.order_id
 WHERE d.id = %order_id
-AND rp.app_user_id = %app_user_id
+AND dt.status = 'replaced' ORDER BY dt.id DESC
 LIMIT  1;
 ```
 
