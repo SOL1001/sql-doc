@@ -413,8 +413,8 @@ LIMIT %lim; --10;
 | `cursor_id` | `cursorID` (`*int64`) | `strconv.ParseInt(c, 10, 64)` | `nil` | Keyset anchor: Product ID from the previous page |
 | `cursor_sold_count` | `cursorSold` (`*int`) | `strconv.Atoi(cs)` | `nil` | Keyset anchor: Units sold from the previous page |
 | `per_page` | `perPage` (`int`) | `strconv.Atoi(p)` | `10` | Clamped to the range `[1, 100]` |
-| `min_price` | `minPrice` (`float64`) | `strconv.ParseFloat(mp, 64)` | `0.0` | Bound filter: `ecommerce_float_price >= minPrice` |
-| `max_price` | `maxPrice` (`float64`) | `strconv.ParseFloat(mp, 64)` | `10000000.0` | Bound filter: `ecommerce_float_price <= maxPrice` |
+| `min_price` | `minPrice` (`float64`) | `strconv.ParseFloat(mp, 64)` | `0.0` | Bound filter: `list_price >= minPrice` |
+| `max_price` | `maxPrice` (`float64`) | `strconv.ParseFloat(mp, 64)` | `10000000.0` | Bound filter: `list_price <= maxPrice` |
 | `category_id` | `categoryID` (`int`) | `strconv.Atoi(cat)` | `0` | Filter by ecommerce category ID (`0` disables filter) |
 | `is_halal` | `halalFilter` (`*bool`) | `parseTriState(...)` | `nil` | Maps `"true"`, `"1"`, `"yes"` $\rightarrow$ `true`; `"false"`, `"0"`, `"no"` $\rightarrow$ `false` |
 | `sort_mode` | `sortMode` (`string`) | `strings.ToLower(strings.TrimSpace(...))` | `"sold_desc"` | Matches `"sold_asc"` or `"asc"`; defaults to `"sold_desc"` |
@@ -474,7 +474,7 @@ SELECT
     pt.name ->> 'en_US' AS name,
     NULLIF(pt.description_sale ->> 'en_US', '') AS product_description,
     NULLIF(pt.image_1920_url, '') AS product_image,
-    pt.ecommerce_float_price AS list_price,
+    pt.list_price AS list_price,
     pt.company_id,
     COALESCE(pt.sold_count, 0) AS sold_count,
     COALESCE(pt.t_is_featured, FALSE) AS is_featured,
@@ -492,8 +492,8 @@ WHERE pt.active = TRUE
   AND pt.company_id = ANY($1)
   -- Dynamic filter clauses (appended conditionally):
   -- AND pt.ecomerce_category_id = $category_id
-  -- AND pt.ecommerce_float_price >= $min_price
-  -- AND pt.ecommerce_float_price <= $max_price
+  -- AND pt.list_price >= $min_price
+  -- AND pt.list_price <= $max_price
   -- AND COALESCE(pt.is_halal, FALSE) = $halal_filter
   -- Keyset cursor clause:
   -- When sort_mode = 'sold_asc':
@@ -539,6 +539,42 @@ ORDER BY lp.company_id, lp.sequence, lp.id ASC;
 ```
 
 
+
+#### **Step 3C: Batch Company Sale Tax Rates (VAT)**
+`$1` = distinct company ids on the page.
+```sql
+-- company default sale tax as a fraction (0.15 for 15%), only percent taxes (as sale_order.py)
+SELECT c.id, COALESCE(t.amount, 0) / 100.0 AS tax_rate
+FROM res_company c
+LEFT JOIN account_tax t ON t.id = c.account_sale_tax_id AND t.amount_type = 'percent'
+WHERE c.id = ANY($1::bigint[]);
+```
+A company without a percent sale tax has no matching tax, so its rate is `0.0`.
+
+#### **VAT-Inclusive Discount Price (`product_discounts`)**
+Mirrors `_vat_inclusive_line` / `_vat_inclusive_reward` in `threeclick_base_api/controllers/sale_order.py`.
+`list_price` is VAT inclusive. The discount is taken on the price without VAT, and VAT is added back to the discount:
+```
+roundMoney(v)     = round((v + 1e-9) * 100) / 100
+gross             = roundMoney(list_price)
+if value <= 0:      return gross
+net               = gross / (1 + tax_rate)
+percentage|percent: net_discount = net * value / 100
+fixed|per_order:    net_discount = value
+other mode:         net_discount = 0
+net_discount      = min(net_discount, net)
+discount          = roundMoney(net_discount * (1 + tax_rate))
+product_discounts = roundMoney(gross - discount)
+```
+A direct product discount wins over the merchant loyalty promotion. No discount → `discount = []`, `product_discounts = 0.0`.
+
+| Check (tax_rate 0.15) | list_price | Discount | product_discounts |
+| --- | --- | --- | --- |
+| Percentage | 2000.00 | 10% | 1800.00 |
+| Percentage | 100.00 | 50% | 50.00 |
+| Fixed | 2000.00 | 100 | 1885.00 |
+
+Percentage discounts give the same result for any tax rate; verify the tax query with a Fixed discount.
 
 ## Endpoint 11 — GET /api/v1/{merchant:string}/popular_merchant_products
 ```sql
@@ -931,8 +967,8 @@ LIMIT %lim;
 | `sort_mode` | string | No | `id_desc` | Sort type: `id_desc`, `price_desc`, `price_asc`. |
 | `high_to_low` | string | No | `null` | Legacy price sort override: `true`/`1` sets `price_desc`; `false`/`0` sets `price_asc`. |
 | `category_id` | integer | No | `0` | Filter by `ecomerce_category_id` (`0` disables filter). |
-| `min_price` | float | No | `0.0` | Minimum `ecommerce_float_price`. |
-| `max_price` | float | No | `10000000.0` | Maximum `ecommerce_float_price`. |
+| `min_price` | float | No | `0.0` | Minimum `list_price`. |
+| `max_price` | float | No | `10000000.0` | Maximum `list_price`. |
 | `is_featured` | string | No | `null` | Tri-state boolean (`true`/`false`). |
 | `is_halal` | string | No | `null` | Tri-state boolean (`true`/`false`). |
 | `is_arrival` | string | No | `null` | Tri-state boolean (`true`/`false`). |
@@ -1007,7 +1043,7 @@ SELECT
     pt.name ->> 'en_US' AS name,
     NULLIF(pt.description_sale ->> 'en_US', '') AS product_description,
     NULLIF(pt.image_1920_url, '') AS product_image,
-    pt.ecommerce_float_price AS list_price,
+    pt.list_price AS list_price,
     pt.company_id,
     COALESCE(pt.t_is_featured, FALSE) AS is_featured,
     COALESCE(pt.is_halal, FALSE) AS is_halal,
@@ -1026,8 +1062,8 @@ WHERE pt.active = TRUE
   -- Category filter (replaces the old equality check):
   AND pt.ecomerce_category_id = ANY(%category_tree)
   -- Other dynamic filters (appended when set):
-  -- AND pt.ecommerce_float_price >= $min_price
-  -- AND pt.ecommerce_float_price <= $max_price
+  -- AND pt.list_price >= $min_price
+  -- AND pt.list_price <= $max_price
   -- AND COALESCE(pt.t_is_featured, FALSE) = $featured
   -- AND COALESCE(pt.is_halal, FALSE) = $halal
   -- AND COALESCE(pt.is_arrival, FALSE) = $arrival
@@ -1035,10 +1071,10 @@ WHERE pt.active = TRUE
   -- Dynamic keyset ordering (unchanged):
   -- id_desc:    AND pt.id < $cursor_id
   --             ORDER BY pt.id DESC
-  -- price_desc: AND (pt.ecommerce_float_price < $cursor_price OR (pt.ecommerce_float_price = $cursor_price AND pt.id < $cursor_id))
-  --             ORDER BY pt.ecommerce_float_price DESC, pt.id DESC
-  -- price_asc:  AND (pt.ecommerce_float_price > $cursor_price OR (pt.ecommerce_float_price = $cursor_price AND pt.id < $cursor_id))
-  --             ORDER BY pt.ecommerce_float_price ASC, pt.id DESC
+  -- price_desc: AND (pt.list_price < $cursor_price OR (pt.list_price = $cursor_price AND pt.id < $cursor_id))
+  --             ORDER BY pt.list_price DESC, pt.id DESC
+  -- price_asc:  AND (pt.list_price > $cursor_price OR (pt.list_price = $cursor_price AND pt.id < $cursor_id))
+  --             ORDER BY pt.list_price ASC, pt.id DESC
 LIMIT $limit;
 ```
 
@@ -1075,6 +1111,42 @@ WHERE lp.company_id = ANY($1::bigint[])
 ORDER BY lp.company_id, lp.sequence, lp.id ASC;
 ```
 
+
+#### **Step 4C: Batch Company Sale Tax Rates (VAT)**
+`$1` = distinct company ids on the page.
+```sql
+-- company default sale tax as a fraction (0.15 for 15%), only percent taxes (as sale_order.py)
+SELECT c.id, COALESCE(t.amount, 0) / 100.0 AS tax_rate
+FROM res_company c
+LEFT JOIN account_tax t ON t.id = c.account_sale_tax_id AND t.amount_type = 'percent'
+WHERE c.id = ANY($1::bigint[]);
+```
+A company without a percent sale tax has no matching tax, so its rate is `0.0`.
+
+#### **VAT-Inclusive Discount Price (`product_discounts`)**
+Mirrors `_vat_inclusive_line` / `_vat_inclusive_reward` in `threeclick_base_api/controllers/sale_order.py`.
+`list_price` is VAT inclusive. The discount is taken on the price without VAT, and VAT is added back to the discount:
+```
+roundMoney(v)     = round((v + 1e-9) * 100) / 100
+gross             = roundMoney(list_price)
+if value <= 0:      return gross
+net               = gross / (1 + tax_rate)
+percentage|percent: net_discount = net * value / 100
+fixed|per_order:    net_discount = value
+other mode:         net_discount = 0
+net_discount      = min(net_discount, net)
+discount          = roundMoney(net_discount * (1 + tax_rate))
+product_discounts = roundMoney(gross - discount)
+```
+A direct product discount wins over the merchant loyalty promotion. No discount → `discount = []`, `product_discounts = 0.0`.
+
+| Check (tax_rate 0.15) | list_price | Discount | product_discounts |
+| --- | --- | --- | --- |
+| Percentage | 2000.00 | 10% | 1800.00 |
+| Percentage | 100.00 | 50% | 50.00 |
+| Fixed | 2000.00 | 100 | 1885.00 |
+
+Percentage discounts give the same result for any tax rate; verify the tax query with a Fixed discount.
 
 ## Endpoint 20 — GET /api/v1/merchants/list_all
 Parameters:
@@ -1623,10 +1695,12 @@ Every query in the concurrent pipeline uses single-parameter positional binding 
 | **2E** | `product_template_attribute_line` | `productID` | `BIGINT` | `WHERE ptal.product_tmpl_id = $1` |
 | **2F-1** | `product_product` | `productID` | `BIGINT` | `WHERE v.product_tmpl_id = $1` |
 | **2F-2** | `product_variant_combination` | `productID` | `BIGINT` | `WHERE v.product_tmpl_id = $1` |
+| **2G** | `res_company` / `account_tax` | `companyID` | `BIGINT[]` | `WHERE c.id = ANY($1)` |
 
 **3. Business Logic & Calculation Parameters**
-Parameters passed into `CalculateFinalPrice(listPrice, mode, val)` to compute `product_discounts` per variant:
-* **`listPrice`** (`float64`): Variant-level base price from `v.ecommerce_float_price`.
+Parameters passed into `VatInclusivePrice(listPrice, taxRate, mode, val)` to compute `product_discounts` for the template and each variant:
+* **`listPrice`** (`float64`): VAT-inclusive price. Template: `pt.list_price` (Query 1A). Variant (`product_product`): `COALESCE(v.stored_lst_price, 0)` (Query 2F-1). `list_price` is only read from `product_template`, `stored_lst_price` only from `product_product`.
+* **`taxRate`** (`float64`): Company default percent sale tax as a fraction, from Query 2G.
 * **`mode`** (`string`): Discount unit type (`"Percentage"`, `"Percent"`, or `"Fixed"`), resolved from `pd.discount_type` or `lp.primary_reward_discount_mode`.
 * **`val`** (`float64`): Discount amount or percentage figure from `pd.discount_value` or `lp.primary_reward_discount`.
 
@@ -1637,6 +1711,7 @@ SELECT
     COALESCE(pt.name ->> 'en_US', '') AS name,
     COALESCE(cat.name, '') AS category_name,
     COALESCE(pt.description_sale ->> 'en_US', '') AS product_description,
+    COALESCE(pt.list_price, 0) AS list_price,
     pt.company_id,
     COALESCE(pt.t_is_featured, FALSE) AS is_featured,
     COALESCE(pt.is_halal, FALSE) AS is_halal,
@@ -1740,7 +1815,7 @@ ORDER BY pa.id ASC, pav.id ASC;
 SELECT
     v.id,
     COALESCE(vt.name ->> 'en_US', '') AS base_name,
-    v.ecommerce_float_price AS list_price,
+    COALESCE(v.stored_lst_price, 0) AS list_price,
     COALESCE(v.image_1920_url, vt.image_1920_url, '') AS product_image,
     COALESCE(v.image_1_url, vt.image_1_url, '') AS image_1,
     COALESCE(v.image_2_url, vt.image_2_url, '') AS image_2,
@@ -1773,6 +1848,43 @@ WHERE v.product_tmpl_id = $1
 ORDER BY pa.id ASC, pav.id ASC;
 ```
 
+
+**Query 2G: Company Sale Tax Rate (VAT) (Lookup by Company ID)**
+Run concurrently with the other Step 2 queries; `$1` = `ARRAY[companyID]`.
+```sql
+-- company default sale tax as a fraction (0.15 for 15%), only percent taxes (as sale_order.py)
+SELECT c.id, COALESCE(t.amount, 0) / 100.0 AS tax_rate
+FROM res_company c
+LEFT JOIN account_tax t ON t.id = c.account_sale_tax_id AND t.amount_type = 'percent'
+WHERE c.id = ANY($1::bigint[]);
+```
+A company without a percent sale tax has no matching tax, so its rate is `0.0`.
+
+#### **VAT-Inclusive Discount Price (`product_discounts`)**
+Mirrors `_vat_inclusive_line` / `_vat_inclusive_reward` in `threeclick_base_api/controllers/sale_order.py`.
+`list_price` is VAT inclusive. The discount is taken on the price without VAT, and VAT is added back to the discount:
+```
+roundMoney(v)     = round((v + 1e-9) * 100) / 100
+gross             = roundMoney(list_price)
+if value <= 0:      return gross
+net               = gross / (1 + tax_rate)
+percentage|percent: net_discount = net * value / 100
+fixed|per_order:    net_discount = value
+other mode:         net_discount = 0
+net_discount      = min(net_discount, net)
+discount          = roundMoney(net_discount * (1 + tax_rate))
+product_discounts = roundMoney(gross - discount)
+```
+A direct product discount wins over the merchant loyalty promotion. No discount → `discount = []`, `product_discounts = 0.0`.
+
+| Check (tax_rate 0.15) | list_price | Discount | product_discounts |
+| --- | --- | --- | --- |
+| Percentage | 2000.00 | 10% | 1800.00 |
+| Percentage | 100.00 | 50% | 50.00 |
+| Fixed | 2000.00 | 100 | 1885.00 |
+
+Percentage discounts give the same result for any tax rate; verify the tax query with a Fixed discount.
+The template-level `product_discounts` uses `pt.list_price`; each variant uses its own `list_price` with the same discount and `taxRate`.
 
 ## Endpoint 29 — GET /api/v1/delivery/service_providers
 
@@ -1818,3 +1930,475 @@ WHERE ru.token = %(x_token)s
 
 
 ```
+
+
+---
+
+# Reels (`threeclick_reels`) — GET Endpoints
+
+Source: `superapp-ecommerce-erp/threeclick/threeclick_reels/controllers/reels.py`.
+All endpoints need the `X-API-Key` header. The viewer is read from the `X-App-User-Id` header (or the `app_user_id` query parameter); it is optional except on `/me/favorites`.
+
+### Shared Query R1: Merchant Resolution
+Used by endpoints 31, 32 and 33.
+
+**R1A — when `merchant` is provided**
+```sql
+SELECT c.id, c.merchant, c.name, NULLIF(c.logo_url, '') AS logo_url
+FROM res_company c
+WHERE c.merchant = $1
+  AND c.active = TRUE
+  AND c.cps_enabled = TRUE
+  AND COALESCE(c.is_delivery, FALSE) = FALSE
+LIMIT 1;
+```
+
+**R1B — when `merchant` is omitted (root companies and valid children of root companies)**
+```sql
+SELECT c.id, c.merchant, c.name, NULLIF(c.logo_url, '') AS logo_url
+FROM res_company c
+LEFT JOIN res_company p ON p.id = c.parent_id
+WHERE c.cps_enabled = TRUE
+  AND COALESCE(c.is_delivery, FALSE) = FALSE
+  AND c.active = TRUE
+  AND NULLIF(TRIM(c.merchant), '') IS NOT NULL
+  AND (
+      c.parent_id IS NULL
+      OR (
+          p.parent_id IS NULL
+          AND p.cps_enabled = TRUE
+          AND COALESCE(p.is_delivery, FALSE) = FALSE
+          AND p.active = TRUE
+          AND NULLIF(TRIM(p.merchant), '') IS NOT NULL
+      )
+  );
+```
+Result: `company_ids` array, and a map `company_id → {merchant, name, logo}` used for the `merchant` object of each item.
+
+### Shared Filter R2: Visible Reel
+Appended to every reel query (`pv` = `product_video_url`, `pt` = `product_template`, `$1` = `company_ids`):
+```sql
+    pv.url IS NOT NULL
+    AND pv.url ILIKE '%m3u8%'
+    AND COALESCE(pv.is_reel_active, TRUE) = TRUE
+    AND pt.active = TRUE
+    AND pt.is_for_ecommerce = TRUE
+    AND pt.is_in_stock = TRUE
+    AND pt.x_superapp_approval_status = 'approved'
+    AND pt.company_id = ANY($1::bigint[])
+```
+
+### Shared Query R3: Pricing Hydration
+Used by endpoints 31, 32, 33 and 34 for the products on the page.
+
+**R3A — Direct product discounts** (`$1` = product template ids)
+```sql
+SELECT DISTINCT ON (pd.product_tmpl_id)
+    pd.product_tmpl_id, pd.discount_type, pd.discount_value
+FROM product_discount pd
+WHERE pd.product_tmpl_id = ANY($1::bigint[])
+  AND pd.is_active = TRUE
+  AND pd.x_superapp_approval_status = 'approved'
+  AND (pd.start_date IS NULL OR pd.start_date <= CURRENT_DATE)
+  AND (pd.end_date IS NULL OR pd.end_date >= CURRENT_DATE)
+ORDER BY pd.product_tmpl_id, pd.id ASC;
+```
+
+**R3B — Loyalty promotions** (`$1` = company ids on the page)
+```sql
+SELECT DISTINCT ON (lp.company_id)
+    lp.company_id, lp.primary_reward_discount_mode, lp.primary_reward_discount
+FROM loyalty_program lp
+WHERE lp.company_id = ANY($1::bigint[])
+  AND lp.program_type = 'promotion'
+  AND lp.is_ecommerce = TRUE
+  AND lp.x_superapp_approval_status = 'approved'
+  AND (lp.date_from IS NULL OR lp.date_from <= CURRENT_DATE)
+  AND (lp.date_to IS NULL OR lp.date_to >= CURRENT_DATE)
+ORDER BY lp.company_id, lp.sequence, lp.id ASC;
+```
+
+**R3C — Company sale tax rate** (`$1` = company ids on the page)
+```sql
+SELECT c.id, COALESCE(t.amount, 0) / 100.0 AS tax_rate
+FROM res_company c
+LEFT JOIN account_tax t
+  ON t.id = c.account_sale_tax_id AND t.amount_type = 'percent'
+WHERE c.id = ANY($1::bigint[]);
+```
+
+**Discount calculation (`product_discounts`)**
+- A direct product discount (R3A) wins; otherwise the merchant promotion (R3B); otherwise `discount = []` and `product_discounts = 0.0`.
+- `discount_type` is title-cased (`percent` → `Percentage`); `discount_value` is the value as text.
+- The price is VAT inclusive: `net = gross / (1 + tax_rate)`.
+  - `percentage` / `percent`: `net_discount = net * value / 100`
+  - `fixed` / `per_order`: `net_discount = value`
+  - `net_discount` is capped at `net`; `product_discounts = round2(gross - round2(net_discount * (1 + tax_rate)))`.
+
+---
+
+## Endpoint 31 — GET /api/v1/reels
+Reels grid, newest first.
+
+#### Query Parameters
+| Parameter | Type | Required | Default | Values / Behavior |
+| --- | --- | --- | --- | --- |
+| `merchant` | string | No | `null` | Merchant code. Omitted = all merchants (R1B). |
+| `category_id` | integer | No | `0` | Filter by `pt.ecomerce_category_id` (`0` disables filter). |
+| `cursor_id` | integer | No | `null` | Reel id of the last item of the previous page. |
+| `per_page` | integer | No | `12` | Clamped to `[1, 40]`. |
+
+#### **Step 1: Merchant Resolution** — Shared Query R1.
+
+#### **Step 2: Total Reels (first page only, when `cursor_id` is omitted)**
+| Placeholder | Source | Type |
+| --- | --- | --- |
+| `$1` | `company_ids` | `bigint[]` |
+| `$2` | `category_id` | `integer` |
+```sql
+SELECT COUNT(*) AS total_reels
+FROM product_video_url pv
+JOIN product_template pt ON pt.id = pv.product_tmpl_id
+WHERE <R2 visible reel filter>
+  AND ($2 = 0 OR pt.ecomerce_category_id = $2);
+```
+
+#### **Step 3: Fetch Reels Page (Keyset Pagination)**
+| Placeholder | Source | Type |
+| --- | --- | --- |
+| `$1` | `company_ids` | `bigint[]` |
+| `$2` | `category_id` | `integer` |
+| `$3` | `cursor_id` | `bigint` / `NULL` |
+| `$4` | `per_page + 1` | `integer` |
+```sql
+WITH page AS (
+    SELECT
+        pv.id AS reel_id,
+        pt.id AS product_id,
+        COALESCE(NULLIF(TRIM(pv.reel_title), ''), pt.name ->> 'en_US', '') AS title,
+        COALESCE(NULLIF(TRIM(pv.video_thumbnail_url), ''),
+                 NULLIF(TRIM(pt.image_1920_url), ''), '') AS thumbnail_url,
+        COALESCE(pv.duration_seconds, 0) AS duration_seconds,
+        COALESCE(pt.list_price, 0.0) AS list_price,
+        pt.company_id
+    FROM product_video_url pv
+    JOIN product_template pt ON pt.id = pv.product_tmpl_id
+    WHERE <R2 visible reel filter>
+      AND ($2 = 0 OR pt.ecomerce_category_id = $2)
+      AND ($3::bigint IS NULL OR pv.id < $3)
+    ORDER BY pv.id DESC
+    LIMIT $4
+)
+SELECT p.reel_id, p.product_id, p.title, p.thumbnail_url,
+       p.duration_seconds, p.list_price, p.company_id,
+       COALESCE(rs.view_count, 0) AS view_count
+FROM page p
+LEFT JOIN reel_engagement_stats rs ON rs.video_url_id = p.reel_id
+ORDER BY p.reel_id DESC;
+```
+
+#### **Step 4: Pricing Hydration** — Shared Query R3 (only `product_discounts` is returned).
+
+#### Response Fields
+`data.total_reels` (first page only), `data.items[]`: `reel_id`, `product_id`, `title`, `thumbnail_url`, `duration_seconds`, `view_count`, `list_price`, `product_discounts`, `merchant {merchant, name, logo}`.
+`pagination`: `has_more`, `next_cursor {cursor_id}`.
+
+---
+
+## Endpoint 32 — GET /api/v1/reels/feed
+Full-screen feed, newest first, with engagement and viewer flags.
+
+#### Query Parameters
+| Parameter | Type | Required | Default | Values / Behavior |
+| --- | --- | --- | --- | --- |
+| `merchant` | string | No | `null` | Merchant code. Omitted = all merchants (R1B). |
+| `category_id` | integer | No | `0` | Filter by `pt.ecomerce_category_id` (`0` disables filter). |
+| `product_id` | integer | No | `0` | Only reels of this product template (`0` disables filter). |
+| `cursor_id` | integer | No | `null` | Reel id of the last item of the previous page (`pv.id < cursor_id`). |
+| `start_reel_id` | integer | No | `null` | Open the feed at this reel (`pv.id <= start_reel_id`). Ignored when `cursor_id` is set. |
+| `per_page` | integer | No | `6` | Clamped to `[1, 20]`. |
+| `X-App-User-Id` (header) | string | No | `null` | Viewer, for `is_liked` / `is_favorited`. |
+
+#### **Step 1: Merchant Resolution** — Shared Query R1.
+
+#### **Step 2: Fetch Feed Page (Keyset Pagination)**
+| Placeholder | Source | Type |
+| --- | --- | --- |
+| `$1` | `company_ids` | `bigint[]` |
+| `$2` | `category_id` | `integer` |
+| `$3` | `product_id` | `integer` |
+| `$4` | `cursor_id` or `start_reel_id` | `bigint` |
+| `$5` | `per_page + 1` | `integer` |
+```sql
+WITH page AS (
+    SELECT
+        pv.id AS reel_id,
+        TRIM(pv.url) AS video_url,
+        COALESCE(NULLIF(TRIM(pv.video_thumbnail_url), ''),
+                 NULLIF(TRIM(pt.image_1920_url), ''), '') AS thumbnail_url,
+        COALESCE(pv.duration_seconds, 0) AS duration_seconds,
+        COALESCE(NULLIF(TRIM(pv.reel_title), ''), pt.name ->> 'en_US', '') AS reel_title,
+        pt.id AS product_id,
+        COALESCE(pt.name ->> 'en_US', '') AS product_name,
+        NULLIF(TRIM(pt.image_1920_url), '') AS product_image,
+        COALESCE(pt.list_price, 0.0) AS list_price,
+        pt.company_id,
+        ROUND(COALESCE(pt.average_rating, 0.0)::numeric, 2) AS average_rating
+    FROM product_video_url pv
+    JOIN product_template pt ON pt.id = pv.product_tmpl_id
+    WHERE <R2 visible reel filter>
+      AND ($2 = 0 OR pt.ecomerce_category_id = $2)
+      AND ($3 = 0 OR pt.id = $3)
+      -- Dynamic cursor clause (only one is appended):
+      -- cursor_id set:      AND pv.id < $4
+      -- start_reel_id set:  AND pv.id <= $4
+    ORDER BY pv.id DESC
+    LIMIT $5
+)
+SELECT
+    p.reel_id, p.video_url, p.thumbnail_url, p.duration_seconds, p.reel_title,
+    p.product_id, p.product_name, p.product_image, p.list_price, p.company_id,
+    p.average_rating,
+    COALESCE(rs.view_count, 0) AS view_count,
+    COALESCE(rs.like_count, 0) AS like_count,
+    COALESCE(rs.comment_count, 0) AS comment_count,
+    COALESCE(ps.favorite_count, 0) AS favorite_count
+FROM page p
+LEFT JOIN reel_engagement_stats rs ON rs.video_url_id = p.reel_id
+LEFT JOIN product_engagement_stats ps ON ps.product_tmpl_id = p.product_id
+ORDER BY p.reel_id DESC;
+```
+
+#### **Step 3A: Review Counts** (`$1` = product template ids on the page)
+```sql
+SELECT pp.product_tmpl_id, COUNT(*) AS total_review_count
+FROM product_review r
+JOIN product_product pp ON pp.id = r.product_id
+WHERE pp.product_tmpl_id = ANY($1::bigint[])
+GROUP BY pp.product_tmpl_id;
+```
+
+#### **Step 3B: Viewer Flags** (only when a viewer is given; `$1` = app user id)
+```sql
+-- is_liked ($2 = reel ids on the page)
+SELECT video_url_id
+FROM reel_like
+WHERE app_user_id = $1 AND video_url_id = ANY($2::bigint[]);
+
+-- is_favorited ($2 = product template ids on the page)
+SELECT product_tmpl_id
+FROM product_favorite
+WHERE app_user_id = $1 AND product_tmpl_id = ANY($2::bigint[]);
+```
+
+#### **Step 3C: Pricing Hydration** — Shared Query R3.
+
+#### Response Fields
+`data[]`: `reel_id`, `title`, `video_url`, `thumbnail_url`, `duration_seconds`,
+`engagement {view_count, like_count, comment_count, favorite_count, is_liked, is_favorited}`,
+`product {id, name, product_image, list_price, discount[], product_discounts, average_rating, total_review_count, in_stock}` (`in_stock` is always `true`),
+`merchant {merchant, name, logo}`.
+`pagination`: `has_more`, `next_cursor {cursor_id}`.
+
+---
+
+## Endpoint 33 — GET /api/v1/reels/{reel_id:int}
+One reel (deep links, saved items). Same shape as one item of Endpoint 32.
+
+#### **Step 1: Reel Merchant** (`$1` = `reel_id`)
+Scopes the lookup to the reel's own merchant, so branch merchants work.
+```sql
+SELECT c.merchant
+FROM product_video_url pv
+JOIN product_template pt ON pt.id = pv.product_tmpl_id
+JOIN res_company c ON c.id = pt.company_id
+WHERE pv.id = $1;
+```
+No row or empty merchant → `404 Reel not found`.
+
+#### **Step 2: Merchant Resolution** — Shared Query R1A with the merchant from Step 1.
+
+#### **Step 3: Fetch the Reel** — Endpoint 32 Step 2 with `AND pv.id = $4` (`$4` = `reel_id`), `$2 = 0`, `$3 = 0`, `LIMIT 1`.
+No row → `404 Reel not found`.
+
+#### **Step 4** — Endpoint 32 Steps 3A, 3B and 3C.
+
+#### Response Fields
+`data`: one feed item (see Endpoint 32).
+
+---
+
+## Endpoint 34 — GET /api/v1/me/favorites
+The viewer's favorited products, most recent first. Requires `X-App-User-Id` (401 without it, 400 if longer than 64 characters).
+
+#### Query Parameters
+| Parameter | Type | Required | Default | Values / Behavior |
+| --- | --- | --- | --- | --- |
+| `X-App-User-Id` (header) | string | Yes | — | Viewer. |
+| `cursor_created_at` | timestamp | No | `null` | `favorited_at` of the last item of the previous page. |
+| `cursor_id` | integer | No | `null` | `product_id` of the last item of the previous page. |
+| `per_page` | integer | No | `20` | Clamped to `[1, 50]`. |
+
+#### **Step 1: Fetch Favorites Page (Keyset Pagination)**
+| Placeholder | Source | Type |
+| --- | --- | --- |
+| `$1` | app user id | `text` |
+| `$2` | `cursor_created_at` | `timestamp` / `NULL` |
+| `$3` | `cursor_id` (or `0`) | `bigint` |
+| `$4` | `per_page + 1` | `integer` |
+```sql
+SELECT
+    pf.product_tmpl_id AS product_id,
+    pf.created_at AS favorited_at,
+    COALESCE(pt.name ->> 'en_US', '') AS name,
+    NULLIF(TRIM(pt.image_1920_url), '') AS product_image,
+    COALESCE(pt.list_price, 0.0) AS list_price,
+    pt.company_id,
+    c.merchant,
+    c.name AS merchant_name,
+    NULLIF(c.logo_url, '') AS merchant_logo,
+    (SELECT pv.id
+       FROM product_video_url pv
+      WHERE pv.product_tmpl_id = pt.id
+        AND pv.url IS NOT NULL AND pv.url ILIKE '%m3u8%'
+        AND COALESCE(pv.is_reel_active, TRUE) = TRUE
+      ORDER BY pv.id DESC
+      LIMIT 1) AS reel_id
+FROM product_favorite pf
+JOIN product_template pt ON pt.id = pf.product_tmpl_id
+JOIN res_company c ON c.id = pt.company_id
+WHERE pf.app_user_id = $1
+  AND pt.active = TRUE
+  AND pt.is_for_ecommerce = TRUE
+  AND pt.x_superapp_approval_status = 'approved'
+  AND ($2::timestamp IS NULL
+       OR (pf.created_at, pf.product_tmpl_id) < ($2::timestamp, $3::bigint))
+ORDER BY pf.created_at DESC, pf.product_tmpl_id DESC
+LIMIT $4;
+```
+
+#### **Step 2: Pricing Hydration** — Shared Query R3 (only `product_discounts` is returned).
+
+#### Response Fields
+`data[]`: `product_id`, `reel_id` (latest active reel, or `null`), `name`, `product_image`, `list_price`, `product_discounts`, `favorited_at` (ISO 8601), `merchant {merchant, name, logo}`.
+`pagination`: `has_more`, `next_cursor {cursor_created_at, cursor_id}`.
+
+---
+
+## Endpoint 35 — GET /api/v1/reels/{reel_id:int}/comments
+Top-level comments of a reel, newest first.
+
+#### Query Parameters
+| Parameter | Type | Required | Default | Values / Behavior |
+| --- | --- | --- | --- | --- |
+| `cursor_id` | integer | No | `null` | Comment id of the last item of the previous page. |
+| `per_page` | integer | No | `20` | Clamped to `[1, 50]`. |
+| `X-App-User-Id` (header) | string | No | `null` | Viewer, for `is_liked` / `is_owner`. |
+
+#### **Step 1: Total Comments** (`$1` = `reel_id`)
+```sql
+SELECT comment_count AS total_comments
+FROM reel_engagement_stats
+WHERE video_url_id = $1;
+```
+No row → `0`.
+
+#### **Step 2: Fetch Comments Page (Keyset Pagination)**
+| Placeholder | Source | Type |
+| --- | --- | --- |
+| `$1` | `reel_id` | `bigint` |
+| `$2` | `cursor_id` | `bigint` / `NULL` |
+| `$3` | `per_page + 1` | `integer` |
+| `$4` | viewer app user id | `text` / `NULL` |
+```sql
+WITH page AS (
+    SELECT c.id, c.video_url_id, c.app_user_id, c.body,
+           c.like_count, c.reply_count, c.is_edited, c.created_at
+    FROM reel_comment c
+    WHERE c.video_url_id = $1
+      AND c.status = 1
+      AND c.parent_id IS NULL
+      AND ($2::bigint IS NULL OR c.id < $2)
+    ORDER BY c.id DESC
+    LIMIT $3
+)
+SELECT
+    p.id,
+    p.video_url_id AS reel_id,
+    p.app_user_id,
+    COALESCE(au.display_name, '') AS author_name,
+    p.body,
+    p.like_count,
+    p.reply_count,
+    p.is_edited,
+    p.created_at,
+    EXISTS (
+        SELECT 1 FROM reel_comment_like cl
+        WHERE cl.app_user_id = $4 AND cl.comment_id = p.id
+    ) AS is_liked,
+    au.avatar_url
+FROM page p
+LEFT JOIN reel_app_user au ON au.app_user_id = p.app_user_id
+ORDER BY p.id DESC;
+```
+
+#### Response Fields
+`data.total_comments`, `data.items[]`: `id`, `reel_id`, `parent_id` (`null`), `author {id, name, avatar_url}`, `body`, `like_count`, `is_liked`, `reply_count`, `is_owner` (`app_user_id = viewer`), `is_edited`, `created_at` (ISO 8601).
+`pagination`: `has_more`, `next_cursor {cursor_id}`.
+
+---
+
+## Endpoint 36 — GET /api/v1/comments/{comment_id:int}/replies
+Replies to a top-level comment, oldest first.
+
+#### Query Parameters
+| Parameter | Type | Required | Default | Values / Behavior |
+| --- | --- | --- | --- | --- |
+| `cursor_id` | integer | No | `null` | Reply id of the last item of the previous page (`c.id > cursor_id`). |
+| `per_page` | integer | No | `10` | Clamped to `[1, 30]`. |
+| `X-App-User-Id` (header) | string | No | `null` | Viewer, for `is_liked` / `is_owner`. |
+
+#### **Step 1: Fetch Replies Page (Keyset Pagination)**
+| Placeholder | Source | Type |
+| --- | --- | --- |
+| `$1` | `comment_id` | `bigint` |
+| `$2` | `cursor_id` | `bigint` / `NULL` |
+| `$3` | `per_page + 1` | `integer` |
+| `$4` | viewer app user id | `text` / `NULL` |
+```sql
+WITH page AS (
+    SELECT c.id, c.video_url_id, c.parent_id, c.app_user_id, c.reply_to_app_user_id,
+           c.body, c.like_count, c.is_edited, c.created_at
+    FROM reel_comment c
+    WHERE c.parent_id = $1
+      AND c.status = 1
+      AND ($2::bigint IS NULL OR c.id > $2)
+    ORDER BY c.id ASC
+    LIMIT $3
+)
+SELECT
+    p.id,
+    p.video_url_id AS reel_id,
+    p.parent_id,
+    p.app_user_id,
+    COALESCE(au.display_name, '') AS author_name,
+    p.reply_to_app_user_id,
+    COALESCE(rau.display_name, '') AS reply_to_name,
+    p.body,
+    p.like_count,
+    p.is_edited,
+    p.created_at,
+    EXISTS (
+        SELECT 1 FROM reel_comment_like cl
+        WHERE cl.app_user_id = $4 AND cl.comment_id = p.id
+    ) AS is_liked,
+    au.avatar_url
+FROM page p
+LEFT JOIN reel_app_user au  ON au.app_user_id  = p.app_user_id
+LEFT JOIN reel_app_user rau ON rau.app_user_id = p.reply_to_app_user_id
+ORDER BY p.id ASC;
+```
+
+#### Response Fields
+`data[]`: `id`, `reel_id`, `parent_id`, `reply_to_user {id, name}` (or `null`), `author {id, name, avatar_url}`, `body`, `like_count`, `is_liked`, `reply_count` (always `0`), `is_owner`, `is_edited`, `created_at` (ISO 8601).
+`pagination`: `has_more`, `next_cursor {cursor_id}`.
