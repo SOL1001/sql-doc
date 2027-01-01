@@ -229,38 +229,72 @@ type NavItem =
   | { kind: "link"; id: string; label: string }
   | { kind: "section"; label: string }
 
-const NAV: NavItem[] = [
-  // { kind: "link",    id: "authentication",                                          label: "Authentication"        },
-  { kind: "section", label: "API Endpoints"                                                                        },
-  { kind: "link",    id: "endpoint-1-get-apiv1orders",                              label: "1. List Orders"        },
-  { kind: "link",    id: "endpoint-2-get-apiv1merchantordersorder_idstatus",        label: "2. Order Status"       },
-  { kind: "link",    id: "endpoint-3-get-apiv1productproduct_idreviews",            label: "3. Product Reviews"    },
-  { kind: "link",    id: "endpoint-4-get-apiv1productpurchase_status",              label: "4. Purchase Status"    },
-  { kind: "link",    id: "endpoint-5-get-apiv1orderslist",                          label: "5. Orders List"        },
-  { kind: "link",    id: "endpoint-6-get-apiv1categoryads",                         label: "6. Category Ads List"  },
-  { kind: "link",    id: "endpoint-7-get-apiv1populars",                            label: "7. Popular Merchants List" },
-  { kind: "link",    id: "endpoint-8-get-apiv1popular_categories",                  label: "8. Popular Categories List" },
-  { kind: "link",    id: "endpoint-9-get-apiv1popular_categoriesmerchant_idstring",label: "9. Popular Categories List By Merchant" },
-  { kind: "link",    id: "endpoint-10-get-apiv1popular_products",                   label: "10. Popular Products List" },
-  { kind: "link",    id: "endpoint-11-get-apiv1merchantstringpopular_merchant_products", label: "11. Popular Product By Merchant" },
-  { kind: "link",    id: "endpoint-12-get-apiv1merchantstringpopular_merchant_productscategorycategory_idint", label: "12. Popular Merchant Product By Category" },
-  { kind: "link",    id: "endpoint-13-get-apiv1popular_categories",                 label: "13. Popular Categories" },
-  { kind: "link",    id: "endpoint-14-get-apiv1popular_categoriesmerchant_idstring",label: "14. Popular Categories By Merchant" },
-  { kind: "link",    id: "endpoint-15-get-apiv1searchquerystring",                  label: "15. Search Merchant"   },
-  { kind: "link",    id: "endpoint-16-get-apiv1searchallquerystring",               label: "16. Search All"        },
-  { kind: "link",    id: "endpoint-17-get-apiv1productssearchquerystring",          label: "17. Product Search"    },
-  { kind: "link",    id: "endpoint-18-get-apiv1categoriessearchqueryquerystring",   label: "18. Category Search"   },
-  { kind: "link",    id: "endpoint-19-get-apiv1total_products",                     label: "19. Total Products"    },
-  { kind: "link",    id: "endpoint-20-get-apiv1merchantslist_all",                  label: "20. List All Merchants"},
-  { kind: "link",    id: "endpoint-21-get-apiv1merchantmerchant",                   label: "21. Merchant Details"  },
-  { kind: "link",    id: "endpoint-22-get-apiv1wishlistuser_id",                    label: "22. User Wishlist"     },
-  { kind: "link",    id: "endpoint-23-get-apiv1driverorders",                       label: "23. Driver Orders List"},
-  { kind: "link",    id: "endpoint-24-get-apiv1driverorderorder_idint",             label: "24. Driver Order Detail"},
-  { kind: "link",    id: "endpoint-25-get-apiv1driverhistory",                      label: "25. Driver History"    },
-  { kind: "link",    id: "endpoint-26-get-apiv1categories",                         label: "26. Categories"        },
-  { kind: "link",    id: "endpoint-27-get-apiv1categoriescategory_idint",           label: "27. Category Details"  },
-  { kind: "link",    id: "endpoint-28-get-apiv1productproduct_tmpl_idint",          label: "28. Product Details"   },
-]
+// Short sidebar labels by endpoint number. Endpoints missing here still appear,
+// labelled from their heading, so new sections in QUERIES.md show up automatically.
+const NAV_LABELS: Record<string, string> = {
+  "1": "List Orders",
+  "2": "Order Status",
+  "3": "Product Reviews",
+  "4": "Purchase Status",
+  "5": "Orders List",
+  "6": "Category Ads List",
+  "7": "Popular Merchants List",
+  "8": "Popular Categories List",
+  "9": "Popular Categories List By Merchant",
+  "10": "Popular Products List",
+  "11": "Popular Product By Merchant",
+  "12": "Popular Merchant Product By Category",
+  "13": "Popular Categories",
+  "14": "Popular Categories By Merchant",
+  "15": "Search Merchant",
+  "16": "Search All",
+  "17": "Product Search",
+  "18": "Category Search",
+  "19": "Total Products",
+  "20": "List All Merchants",
+  "21": "Merchant Details",
+  "22": "User Wishlist",
+  "23": "Driver Orders List",
+  "24": "Driver Order Detail",
+  "25": "Driver History",
+  "26": "Categories",
+  "27": "Category Details",
+  "28": "Product Details",
+  "29": "Delivery Service Providers",
+  "30": "Driver Transfer Request",
+  "31": "Reels Grid",
+  "32": "Reels Feed",
+  "33": "Reel Detail",
+  "34": "My Favorites",
+  "35": "Reel Comments",
+  "36": "Comment Replies",
+}
+
+// Build the sidebar from QUERIES.md headings: every "## Endpoint N …" becomes a
+// link (IDs use the same slugify() as the rendered headings), and each top-level
+// "# …" heading after the title starts a new section.
+function buildNav(md: string): NavItem[] {
+  const nav: NavItem[] = [{ kind: "section", label: "API Endpoints" }]
+  let seenTitle = false
+  for (const line of md.split("\n")) {
+    const h1 = line.match(/^# (.+)$/)
+    if (h1) {
+      if (seenTitle) {
+        const label = h1[1].replace(/`/g, "").split(/\s+[—–]\s+/)[0].trim()
+        nav.push({ kind: "section", label })
+      }
+      seenTitle = true
+      continue
+    }
+    const ep = line.match(/^## (Endpoint\s+(\w+)\s*[—–:-]\s*(.+?))\s*$/)
+    if (ep) {
+      const [, heading, num, rest] = ep
+      const fallback = rest.replace(/^GET\s+/, "")
+      nav.push({ kind: "link", id: slugify(heading), label: `${num}. ${NAV_LABELS[num] ?? fallback}` })
+    }
+  }
+  return nav
+}
 
 // ---------------------------------------------------------------------------
 // Page
@@ -285,6 +319,7 @@ export default function DocsPage() {
   }
 
   const { html, copyMap } = mdToHtml(raw)
+  const nav = buildNav(raw)
 
   return (
     <div className="min-h-screen bg-zinc-50 font-sans overflow-x-hidden">
@@ -333,7 +368,7 @@ export default function DocsPage() {
                 On this page
               </p>
               <div className="flex flex-col gap-px">
-                {NAV.map((item, i) =>
+                {nav.map((item, i) =>
                   item.kind === "section" ? (
                     <div key={i} className="pt-3 pb-1 px-2">
                       <span className="text-[9px] font-bold uppercase tracking-widest text-zinc-400">{item.label}</span>

@@ -1580,7 +1580,7 @@ LIMIT  1;
 ```
 
 
-## 25 — GET /api/v1/driver/history
+## Endpoint 25 — GET /api/v1/driver/history
 
 **Driver History List**
 
